@@ -1,11 +1,12 @@
 /**
  * FarEye environment map. Same structure and URLs as int-client-ui/static/js/env.js.
- *   full URL = gatewayUrl + endpoint   e.g. https://api-staging.fareyeconnect.com/setu/trading-journal/v1/trade-list
+ *   full URL = gatewayUrl + endpoint   e.g. https://api-staging.fareyeconnect.com/setu/blueyonder/v1/save
  * Requests carry `Authorization: Bearer <token>`, exactly like int-client-ui's store actions.
+ * The app has ONE Setu service; its path is in shared/records.ts.
  *
  * Difference from int-client-ui: this file lives on the Nuxt server (Nitro), not in window.FarEyeEnv,
  * and the token sits in an httpOnly cookie instead of the URL or localStorage. The browser only
- * calls /api/setu/<endpoint-key> and never sees gateway URLs or tokens.
+ * calls /api/journal and never sees gateway URLs or tokens.
  *
  * Pick the environment with NUXT_FAREYE_ENV (default: development).
  */
@@ -23,5 +24,4 @@ export const FAREYE_ENV = {
 } as const
 export type FareyeEnvName = keyof typeof FAREYE_ENV
 
-export { ENDPOINTS, type EndpointKey } from '../../shared/endpoints'
 

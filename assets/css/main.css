@@ -1,51 +1,81 @@
+/* Design system: design-system/ledger/MASTER.md (ui-ux-pro-max, "fintech trading analytics dashboard dark", density 8).
+   Fonts: one of utils/fonts.ts sets (default Fira Sans for UI text, Fira Code for numbers), via --font-* vars. */
+@import './fonts.css'; /* all font sets: utils/fonts.ts */
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
+  /* Light theme (optional; the design system recommends dark). */
   :root {
-    --bg: 246 247 249;
+    --bg: 248 250 252;      /* slate-50 */
     --surface: 255 255 255;
-    --raised: 240 242 245;
-    --line: 226 229 234;
-    --ink: 17 24 39;
-    --muted: 100 110 125;
-    --brand: 79 70 229;
-    --gain: 5 150 105;
-    --loss: 220 38 38;
-    --warn: 217 119 6;
+    --raised: 241 245 249;  /* slate-100 */
+    --line: 203 213 225;    /* slate-300 */
+    --ink: 15 23 42;        /* slate-900 */
+    --muted: 71 85 105;     /* slate-600, 7:1 on white */
+    --brand: 37 99 235;     /* blue-600: actions. Green is reserved for profit. */
+    --gain: 21 128 61;      /* green-700, 4.5:1+ on white */
+    --loss: 185 28 28;      /* red-700 */
+    --warn: 180 83 9;       /* amber-700 */
   }
+  /* Dark theme (default): MASTER.md palette. Other themes (utils/themes.ts) override these vars inline on <html>. */
   .dark {
-    --bg: 9 11 15;
-    --surface: 17 20 26;
-    --raised: 25 29 37;
-    --line: 36 41 51;
-    --ink: 230 233 239;
-    --muted: 132 140 156;
-    --brand: 129 140 248;
-    --gain: 52 211 153;
-    --loss: 248 113 113;
+    --bg: 2 6 23;           /* #020617 background */
+    --surface: 14 18 35;    /* #0E1223 card */
+    --raised: 26 30 47;     /* #1A1E2F muted */
+    --line: 51 65 85;       /* #334155 border */
+    --ink: 248 250 252;     /* #F8FAFC foreground */
+    --muted: 148 163 184;   /* #94A3B8 muted foreground */
+    --brand: 96 165 250;    /* blue-400: actions */
+    --gain: 34 197 94;      /* #22C55E */
+    --loss: 242 100 100;    /* #F26464 (4.5:1+ on raised) */
     --warn: 251 191 36;
   }
-  html { @apply bg-bg text-ink antialiased; }
+  :root {
+    --font-sans: 'Fira Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --font-heading: var(--font-sans);
+    --font-mono: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  html { @apply bg-bg font-sans text-ink antialiased; }
+  h1, h2, h3, .font-heading { font-family: var(--font-heading); }
+  /* All-monospace font sets are wide: tighten them so tables still fit. */
+  html[data-font='terminal'] body, html[data-font='hud'] body { letter-spacing: -0.03em; font-size: 0.95em; }
+  /* Checklist: pointer cursor on everything clickable, visible keyboard focus, reduced motion. */
+  button:not(:disabled), [role='button'], a[href], select, summary, label[for], input[type='checkbox'], input[type='radio'] { cursor: pointer; }
+  :focus-visible { outline: 2px solid rgb(var(--brand)); outline-offset: 2px; border-radius: 4px; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  }
   body { @apply min-h-screen text-sm; }
   ::selection { @apply bg-brand/30; }
 }
 
 @layer components {
-  .num { font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1; }
+  .num { @apply font-mono; font-variant-numeric: tabular-nums; font-feature-settings: 'tnum' 1, 'zero' 0; letter-spacing: -0.01em; }
   .card { @apply rounded-xl border border-line bg-surface; }
-  .label { @apply text-[11px] font-medium uppercase tracking-wider text-muted; }
+  .label { @apply text-xs font-medium uppercase tracking-wider text-muted; }
   .field {
     @apply w-full rounded-lg border border-line bg-raised px-3 py-2 text-ink placeholder:text-muted/70
            outline-none transition focus:border-brand focus:ring-2 focus:ring-brand/20 disabled:opacity-50;
   }
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition
-           disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition duration-150
+           disabled:cursor-not-allowed disabled:opacity-50;
   }
-  .btn-primary { @apply btn bg-brand text-white hover:bg-brand/90; }
+  /* Touch targets: 44px minimum on coarse pointers. */
+  @media (pointer: coarse) { .btn, .field { min-height: 44px; } }
+  .btn-primary { @apply btn bg-brand text-white hover:bg-brand/90 dark:text-slate-950; }
   .btn-ghost { @apply btn text-ink hover:bg-raised; }
   .btn-outline { @apply btn border border-line text-ink hover:bg-raised; }
   .btn-danger { @apply btn bg-loss text-white hover:bg-loss/90; }
+  /* Chips for fast one-tap choices (trade context, plan). */
+  .pill {
+    @apply inline-flex min-h-[36px] items-center justify-center rounded-full border border-line px-3 text-[13px] text-muted
+           transition duration-150 hover:text-ink focus-visible:ring-2 focus-visible:ring-brand/40;
+  }
+  @media (pointer: coarse) { .pill { min-height: 44px; } }
+  .pill-on { @apply border-brand bg-brand/15 text-ink; }
+  .pill-warn { @apply border-warn bg-warn/15 text-ink; }
 }

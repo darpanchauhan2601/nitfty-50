@@ -8,24 +8,24 @@
 ## 1. High-level architecture
 
 ```
-Browser (Nuxt 3 SPA/SSR pages, Pinia)
-   │  same-origin $fetch to /api/** (httpOnly session cookie)
-   ▼
-Nuxt 3 Nitro server  (server/api/**)          ← holds Setu URL / credentials in runtimeConfig (server-only)
-   │  HTTPS, authenticated
-   ▼
-FarEye API gateway → Setu services  (/{connector}/v{N}/{service})
-   │  fd.executeQuery(sql, [params])   ($1,$2 placeholders)
-   ▼
-PostgreSQL  (tenant schema: schema_<orgId>)
+Browser (Nuxt 3 SPA, ssr:false like int-client-ui)
+  pages → useApi().call('<operation>')            composables/useApi.ts
+        → services/local/*  (all business logic, analytics, reports, import, risk checks)
+        → services/repo.ts  (cached records per type)
+        → POST /api/journal                        server/api/journal.post.ts
+Nuxt Nitro server
+        → GET  {gatewayUrl}setu/blueyonder/v1/get-data?type=…     (reads)
+        → POST {gatewayUrl}setu/blueyonder/v1/save-data           (save/saveMany/delete/upload)
+          Authorization: Bearer <NUXT_SETU_TOKEN>
+FarEye gateway → Setu connector "blueyonder" (built by the user) → PostgreSQL
 ```
 
-- The browser **never** talks to PostgreSQL and never sees Setu credentials.
-- Existing FarEye UIs call Setu directly from the browser with a Bearer token kept in `localStorage`
-  (`int-ui-2/plugins/axios.js:4,30-39`, `int-ui-2/store/index.js:16-23`). **We deliberately do not copy this**:
-  tokens live in an httpOnly cookie and all calls go through Nitro `server/api/*` proxies (`nuxt.config.ts` → `runtimeConfig`).
-- Exports (CSV/Excel/PDF) are generated on the Nuxt side from JSON returned by Setu. (Setu does have
-  `fu.jsonToXlsxBase64`, but generating on Nuxt keeps report layout in one place.)
+- **One Setu connector, two services** (`docs/SETU_API.md`, `shared/records.ts`): `get-data` reads records by type; `save-data` handles save, saveMany, delete and upload. There are no chart or analytics APIs.
+- **Same call shape as int-client-ui:** `gatewayUrl + "setu/<connector>/v1/<service>"` with a Bearer header. The environments in `server/config/env.ts` are copied from `int-client-ui/static/js/env.js`. Pick one with `NUXT_FAREYE_ENV`, or override it with `NUXT_GATEWAY_URL`.
+- **Records store inputs only.** Trade aggregates (avg price, P&L, status, R) come from `services/derive.ts`, which uses `utils/finance.ts` (weighted-average cost, scaled decimals, unit-tested). They're recomputed on read, so they can't drift.
+- **Single-user, no login.** The token lives only in server env.
+- **Design system:** `design-system/ledger/MASTER.md`, generated with ui-ux-pro-max (dark OLED, dense app shell, Fira Sans/Code) plus the project decisions recorded at the end of that file.
+- `dev/stub/` is a dev-only stand-in for the Setu service, using the same protocol.
 
 ## 2. Verified Setu runtime facts
 
@@ -71,44 +71,87 @@ computed in two places.
 - Azure: `fs.uploadToAzure(...)` (int-setu-2 only).
 - Redis: `fc.get/set/setWithExpiry/delete/...` (`$S/tool/helpers/CacheHelper.java:87-249`).
 
-### 2.4 Authentication in Setu
+### 2.4 Authentication in Setu (background; the app itself has no login)
 
 - Setu does **not** authenticate end users. `SecurityFilter` trusts headers injected by the FarEye API gateway:
   `gateway-id` and `gateway-organizationId` are required (otherwise 401); it also reads `gateway-email`, `gateway-permission`, etc.
   (`$S/config/security/SecurityFilter.java:70-100`, `AppConstant.java:102-110`).
 - `/public/{orgId}/…` routes skip authentication entirely, so they **must not** be used for user data.
 - There is no built-in login, session, or password-hashing support.
-- **Implication:** the trustworthy server-side identity available to scripts is the gateway identity (`fu.userId()`).
-  The Phase 4 auth design depends on this (see open decision in `PROGRESS.md`).
+- With a gateway Bearer token, scripts can read the identity via `fu.userId()` if per-user scoping is ever needed.
 
 ### 2.5 File uploads
 
 - Multipart bodies are converted into JSON in `req`. Each file part becomes `{fileName, contentType, size, encoding, content}` with `encoding` = `base64|text|parsed` (`$S/util/FormDataUtil.java:60-75,236-247`).
 - Existing UI pattern (`int-ui-2/components/core/input/Upload.vue:77-81`): request a presigned URL, then the browser PUTs the file directly to S3.
-  **Plan:** Setu `ATTACHMENT` service calls `fu.presignedUrl(...)`, the browser uploads directly, and metadata (key, mime, size, kind) goes into `trade_attachments`.
+  **What the app does now:** the browser sends base64 through `save-data` `{action:'upload'}`. Setu stores the file (e.g. `fu.uploadBase64`) and returns `{url, key}`, and the metadata lives in `trade.attachments[]`.
 
-## 3. Frontend conventions (new app)
+## 3. Frontend conventions
 
-- Nuxt 3, Vue 3 `<script setup lang="ts">`, strict TS, Tailwind (`darkMode: 'class'`, dark by default), Pinia only for shared state (auth/session, global filters).
-- Charts: ECharts via `vue-echarts`.
-- Numbers use the `.num` class (`tabular-nums`). Money is formatted with `Intl.NumberFormat('en-IN', {style:'currency', currency:'INR'})`.
-- Existing UIs use Vuetify 2 + Lato with a FarEye orange primary color. These are Nuxt 2-only libraries (`vue-browser-acl`, `nuxt-dropzone`, `v-filter`, `vuelidate 0.x`) and are **not** carried over.
+- Nuxt 3, Vue 3 `<script setup lang="ts">`, strict TS, Tailwind with CSS-variable theme tokens (`assets/css/main.css`; dark by default, light optional), Pinia for shared state only (`stores/ui.ts` for toasts, confirm, loader and theme; `stores/filters.ts` for the global IST date range and account).
+- Operations: `useApi().call(key, { query | body, save, delete, message, loader, hideSnackbar })`. Keys are in `services/keys.ts`. Each one runs a local handler, not an HTTP endpoint. The flags copy int-client-ui's axios plugin.
+- Shared components: `UiDataTable` (server-side paging/sort), `UiStatTile`, `UiPnl`, `UiChart` (ECharts, theme-aware, colors from `utils/chartColors.ts`), `UiModal` (dialog/drawer), `UiEmptyState`, `UiIcon`.
+- Numbers: `.num` (tabular figures). Money formatting is in `utils/format.ts` (en-IN, ₹, signed). All date bucketing uses IST.
+- Finance math for previews and calculators is in `utils/finance.ts`, using scaled-bigint decimals and weighted-average cost basis, tested in `tests/finance.test.ts`. The backend stays the source of truth for stored numbers.
 
-## 4. Planned Setu service layout
+## 4. API contracts
 
-One connector, `trading-journal`, with services grouped by module (each one small and single-purpose):
-`AUTH`, `ACCOUNT`, `TRADE`, `EXECUTION`, `JOURNAL`, `STRATEGY`, `WATCHLIST`, `ANALYTICS`, `REPORT`, `IMPORT`, `ATTACHMENT`, `RISK`, `SETTINGS`.
-Script sources are kept in this repo under `setu/<module>/<service>.js` so they are version-controlled, then pasted or deployed into Setu.
+See `docs/SETU_API.md` for the single API and a reference script. `docs/api/*.md` holds the stored record JSON per type and how each local operation computes its result.
 
-Script conventions:
-- The first line resolves the user (`const uid = …` from the server-side identity). `user_id` is **never** taken from `req`/`query`.
-- Validation failures set `status = 400; res = {error:{code, message, fields}}` and return.
-- List endpoints accept `page`, `size` (max 100), `sort`, `order`, and filters, and return `{items, page, size, total}`.
+## 5. Modules added after the NIFTY redesign
 
-## 5. Database schema
+| Module | Purpose |
+|---|---|
+| `services/compute/insights.ts` | "How I make & lose" (`analytics.insights`): makers/leaks, habit checks, plain-language sentences |
+| `services/backup.ts` | Pure backup helpers: `buildBackup`, `validateBackup`, `batches`, `RESTORE_ORDER` (tests: `tests/backup.test.ts`) |
+| `components/settings/BackupPanel.vue` | Settings → Backup & restore (export via get-data, restore via save-data `saveMany`) |
+| `services/repo.ts` additions | `fetchOne` (single record by id), `put` (save without loading the list), `fetchAll` (fresh list, uncached), `putMany` (saveMany keeping timestamps, then cache drop), `removeOne` |
+| `utils/nifty.ts` additions | `parseExpiryDate` (day-first Indian formats), `monthlyExpiryGuess` (last Tue from 2025-09, last Thu before) |
+| `server/plugins/ipv4-dns.ts` | Opt-in (`NUXT_SETU_IPV4`) IPv4-only DNS for networks with slow AAAA lookups |
 
-_To be written in Phase 2._
+**Backup file (v1):** `{ app: "darpan-trade", kind: "backup", version: 1, exportedAt, includesFiles, counts, records: { <type>: [...] } }`.
+Restore upserts by (type, id) in batches of ≤ 4 MB / 200 records (files: ≤ 3 MB / 20), in `RESTORE_ORDER`.
+No new record types or Setu changes. It uses the existing `saveMany`.
 
-## 6. API contracts
+**Record fields added (all optional):**
+- `trade.exitType`: TARGET | STOP_LOSS | TRAILING_SL | EARLY | TIME.
+- `trade.attachments[].fileId`: reference to a `file` record.
 
-_To be written in Phase 3._
+### Phase 2 additions
+
+| Module | Purpose |
+|---|---|
+| `shared/records.ts` constants | `EMA_POSITIONS`, `CHART_TIMEFRAMES`, `CONFLUENCES`, `ENTRY_TRIGGERS`, `MARKET_OPEN_TYPES`, `SETUP_GRADES`, `EMA_BIASES`, `PreMarketPlan` |
+| `utils/nifty.ts` additions | `tradeBias`, `moneyness` (ATM = within 50 pts), `spotPointsCaptured`, `emaAlignment`, `excursion` (MFE/MAE pts, ₹, capture %); scaled-bigint maths (tests: `tests/priceAction.test.ts`) |
+| `services/compute/preMarket.ts` | `cleanPreMarket` validation (levels > 0, ≤ 2 dp, ≤ 6 S/R each, PDH ≥ PDL) |
+| `components/journal/PreMarketPlan.vue` | Pre-market plan card on the Trading Journal page |
+| `utils/themes.ts` | 12 themes (tokens as hex), `applyTheme` (CSS vars on `<html>`), `themeById` (legacy dark/light), `pairedTheme` (tests: `tests/themes.test.ts`) |
+| `utils/chartStyles.ts` | 7 chart styles + `applyChartStyle(option, style, colors)` (pure; used by `UiChart`). `settings.chartStyle` (optional) overrides the theme default (tests: `tests/chartStyles.test.ts`) |
+| `utils/fonts.ts` + `assets/css/fonts.css` | 10 font sets (text/heading/numbers), `applyFont` sets `--font-*` vars; `settings.font` (optional) overrides the theme default (tests: `tests/fonts.test.ts`) |
+| `utils/chartColors.ts` | Now takes a theme id and returns that theme's hex values for ECharts |
+
+**Record fields added in Phase 2 (all optional; sanitized on read; derived values computed in `deriveTrade`, never stored):**
+- `trade.entryTrigger`: LEVEL_TOUCH | BREAKOUT_RETEST | DIRECT_BREAKOUT | REJECTION_WICK | ENGULFING | PULLBACK.
+- `trade`: `spotAtEntry`, `spotAtExit`, `mfePrice`, `maePrice` (decimal strings); `ema200Position` ABOVE|AT|BELOW; `chartTimeframe` 1m|3m|5m|15m|1h|1D; `confluences: string[]` (≤ 20, preset codes or custom text); `entryTrigger`; `marketOpenType` GAP_UP|FLAT|GAP_DOWN; `atPreMarkedLevel: boolean`; `setupGrade` A+|A|B|C.
+- `dailyNote.preMarket`: `{ pdc, pdh, pdl, supports[], resistances[], ema200Bias, marketOpenType, indiaVix, noTradeZones, planNotes }`.
+- `settings.font`, `settings.chartStyle`: optional overrides (null = follow the theme).
+- `settings.theme`: a theme id from `utils/themes.ts` (older `'dark'`/`'light'` still accepted).
+- Derived on read: `bias`, `moneyness`, `moneynessPoints`, `spotPoints`, `emaAlignment`, `confluenceCount`, `mfePoints`, `maePoints`, `mfePnl`, `maePnl`, `captureEfficiency`.
+- Saving is partial-safe: only keys present in the request body are written, so an older client can't wipe them.
+
+### AI coach + chart images (Dec 2026)
+
+| Module | Purpose |
+|---|---|
+| `shared/ai.ts` | Task ids, request/response types, result shapes (`CoachResult`, `TradeReviewResult`, `NextTradeResult`), `SavedAi` |
+| `services/compute/aiContext.ts` | Pure: `historyStats` (grouped exact stats), `similarSetups`, `todayState`, `planText`, `rulesText`, `tradeLine` (tests: `tests/aiContext.test.ts`) |
+| `services/local/ai.ts` | `ai.*` handlers: build the context, collect images, save results into existing records |
+| `server/api/ai.post.ts` | The only Claude call. Validates (≤12 MB, ≤3 images), adds prompt + schema, maps errors, returns parsed + normalised JSON and cost |
+| `server/utils/ai.ts` | System prompt, task intros, JSON schemas, `extractJson`, `normalize`, `schemaHint` |
+| `server/utils/aiKey.ts` | Provider + key resolution (anthropic / openrouter); `NUXT_AI_BASE_URL` for tests only |
+| `components/trade/ChartImage.vue`, `ChartImages.vue` | One image slot (upload/drop/paste, shrink); detail-page pair that saves each change |
+
+**New record fields (optional, never derived):** `trade.aiReview`, `dailyNote.aiCoach`, `dailyNote.aiNext[]` (each a `SavedAi {at, model, usage, result, input?}`).
+**New columns (user-added):** `tj_records.start_trade_image`, `end_trade_image` (TEXT data URLs).
+- Handled by save-data/get-data (`docs/setu/*.js`).
+- In the app they are only sent by `trade.save` / `trade.images.save` when changed, read by `trade.images` via `repo.fetchOne`, and stripped from every cached record (`repo.lean`).

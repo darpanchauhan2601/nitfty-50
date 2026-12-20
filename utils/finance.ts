@@ -1,7 +1,7 @@
 /**
- * Client-side financial math for previews and calculators only.
- * The backend (Setu/PostgreSQL) is the source of truth for stored P&L and analytics.
- * The same formulas are documented in docs/API_CONTRACT.md so both sides agree.
+ * Client-side financial math: the single source of truth for every P&L figure in the app.
+ * Setu only stores the raw inputs (executions, charges); nothing derived is stored.
+ * Trade aggregates (services/derive.ts) and analytics (services/compute/analytics.ts) are built on these.
  *
  * Precision: values are scaled to integers (1e8) internally, so long chains of
  * sums don't accumulate float error. 8 decimal places covers prices and quantities.

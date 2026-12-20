@@ -1,10 +1,6 @@
 import type { H3Event } from 'h3'
 import { FAREYE_ENV, type FareyeEnvName } from '../config/env'
-import { ENDPOINTS, type EndpointKey } from '../../shared/endpoints'
-
-export function isEndpointKey(k: string): k is EndpointKey {
-  return Object.prototype.hasOwnProperty.call(ENDPOINTS, k)
-}
+import { SETU_SERVICES, setuPath, type JournalRequest } from '../../shared/records'
 
 /** gatewayUrl for the current env (NUXT_FAREYE_ENV); NUXT_GATEWAY_URL overrides it if set. */
 export function gatewayUrl(event: H3Event): string {
@@ -15,34 +11,33 @@ export function gatewayUrl(event: H3Event): string {
   return env.gatewayUrl
 }
 
-interface SetuCallOptions {
-  /** Extra path segments appended after the service code (e.g. a trade id). */
-  params?: string[]
-  query?: Record<string, unknown>
-  body?: unknown
+/**
+ * Calls the Setu connector the same way int-client-ui does (gatewayUrl + "setu/..." with a Bearer header):
+ *   action "list"  → POST setu/blueyonder/v1/get-data?type=<type>  (body {type} too)
+ *   anything else  → POST setu/blueyonder/v1/save-data  with the request as JSON body
+ */
+/** Accept records returned as JSON strings (a script returning data::text without JSON.parse) as well as objects. */
+function normalize(v: unknown): unknown {
+  const un = (x: unknown) => { if (typeof x !== 'string') return x; try { return JSON.parse(x) } catch { return x } }
+  if (Array.isArray(v)) return v.map(un)
+  if (v && typeof v === 'object' && Array.isArray((v as any).items)) return { ...(v as any), items: (v as any).items.map(un) }
+  return un(v)
 }
 
-/**
- * Calls a Setu service the same way int-client-ui does:
- *   POST/GET  gatewayUrl + "setu/<connector>/v1/<service>"   with  Authorization: Bearer <token>
- */
-export async function callSetu<T = unknown>(event: H3Event, key: EndpointKey, opts: SetuCallOptions = {}): Promise<T> {
-  const [method, path] = ENDPOINTS[key]
+export async function callJournalApi<T = unknown>(event: H3Event, req: JournalRequest): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json, text/plain, */*', 'Content-Type': 'application/json' }
-  // Single-user app: one server-side token (same Bearer header int-client-ui sends). Never sent to the browser.
-  const token = useRuntimeConfig(event).setuToken
+  // Single-user app: one server-side token. Never sent to the browser.
+  const { setuToken: token, setuOrgId } = useRuntimeConfig(event)
   if (token) headers.Authorization = `Bearer ${token}`
-  const suffix = (opts.params ?? []).map(p => `/${encodeURIComponent(p)}`).join('')
-  const url = `${gatewayUrl(event)}${path}${suffix}`
-
+  const svc = req.action === 'list' ? SETU_SERVICES.get : SETU_SERVICES.save
+  const url = `${gatewayUrl(event)}${setuPath(svc.path, setuOrgId)}`
   try {
     return await $fetch<T>(url, {
-      method,
+      method: svc.method,
       headers,
-      query: opts.query,
-      body: method === 'GET' ? undefined : ((opts.body ?? {}) as Record<string, unknown>),
+      ...(req.action === 'list' ? { query: { type: req.type, ...(req.id ? { id: req.id } : {}) }, body: { type: req.type, ...(req.id ? { id: req.id } : {}) } } : { body: req as unknown as Record<string, unknown> }),
       timeout: 30_000,
-    })
+    }).then(normalize) as T
   } catch (err: any) {
     const statusCode: number = err?.response?.status ?? 502
     throw createError({

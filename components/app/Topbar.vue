@@ -12,10 +12,16 @@ const presets: { v: RangePreset; l: string }[] = [
   { v: '30d', l: '30D' }, { v: '90d', l: '90D' }, { v: 'ytd', l: 'YTD' }, { v: 'all', l: 'All' },
 ]
 
-// Accounts for the filter. Fetched lazily and only when filters are shown.
-const { data: accounts } = await useAsyncData('accounts', () =>
-  props.showFilters ? call<TradingAccount[]>('account.list', { hideSnackbar: true }).catch(() => []) : Promise.resolve([]),
-{ default: () => [] as TradingAccount[] })
+// Accounts for the filter: fetched the first time a page with filters is shown, then kept.
+const accounts = ref<TradingAccount[]>([])
+let accountsLoaded = false
+async function loadAccounts() {
+  if (accountsLoaded || !props.showFilters) return
+  accountsLoaded = true
+  accounts.value = await call<TradingAccount[]>('account.list', { hideSnackbar: true }).catch(() => { accountsLoaded = false; return [] })
+}
+watch(() => props.showFilters, loadAccounts)
+onMounted(loadAccounts)
 
 const customOpen = ref(false)
 const cFrom = ref(filters.range.from ?? '')
@@ -26,7 +32,7 @@ function applyCustom() { filters.setCustom(cFrom.value || null, cTo.value || nul
 
 <template>
   <header class="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-line bg-bg/80 px-4 backdrop-blur md:px-6">
-    <button class="btn-ghost -ml-2 p-2 md:hidden" aria-label="Menu" @click="ui.toggleSidebar()"><UiIcon name="menu" /></button>
+    <button class="btn-ghost -ml-2 p-2 md:hidden" aria-label="Menu" @click="ui.mobileNavOpen = true"><UiIcon name="menu" /></button>
     <h1 class="truncate text-[15px] font-semibold tracking-tight">{{ title }}</h1>
 
     <div v-if="showFilters" class="ml-auto hidden items-center gap-2 lg:flex">
@@ -60,8 +66,8 @@ function applyCustom() { filters.setCustom(cFrom.value || null, cTo.value || nul
     </div>
 
     <div class="flex items-center gap-1" :class="showFilters ? '' : 'ml-auto'">
-      <button class="btn-ghost p-2" :aria-label="ui.theme === 'dark' ? 'Light theme' : 'Dark theme'" @click="ui.setTheme(ui.theme === 'dark' ? 'light' : 'dark')">
-        <UiIcon :name="ui.theme === 'dark' ? 'sun' : 'moon'" />
+      <button class="btn-ghost p-2" :aria-label="ui.isDark ? 'Switch to a light theme' : 'Switch to a dark theme'" @click="ui.toggleMode()">
+        <UiIcon :name="ui.isDark ? 'sun' : 'moon'" />
       </button>
     </div>
   </header>

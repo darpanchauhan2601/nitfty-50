@@ -4,5 +4,5 @@ defineProps<{ value: string | number | null | undefined; compact?: boolean }>()
 </script>
 
 <template>
-  <span class="num font-medium" :class="pnlClass(value)">{{ money(value, { sign: true, compact }) }}</span>
+  <span class="num whitespace-nowrap font-medium" :class="pnlClass(value)">{{ money(value, { sign: true, compact }) }}</span>
 </template>

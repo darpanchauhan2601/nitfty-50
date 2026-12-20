@@ -1,4 +1,7 @@
 import { defineStore } from 'pinia'
+import { applyTheme, DEFAULT_THEME, pairedTheme, themeById } from '~/utils/themes'
+import { applyFont, fontById, isFontId } from '~/utils/fonts'
+import { chartStyleById, isChartStyleId, type ChartStyleId } from '~/utils/chartStyles'
 
 export type ToastKind = 'success' | 'error' | 'info' | 'warning'
 export interface Toast { id: number; kind: ToastKind; message: string }
@@ -15,11 +18,20 @@ export const useUiStore = defineStore('ui', {
     toasts: [] as Toast[],
     loaderCount: 0,
     sidebarCollapsed: false,
-    theme: 'dark' as 'dark' | 'light',
+    mobileNavOpen: false,
+    /** Theme id from utils/themes.ts (old saved values 'dark' / 'light' map to Ledger Dark / Light). */
+    theme: DEFAULT_THEME as string,
+    /** Chart style override; null = use the theme's own chart style. */
+    chartStyleOverride: null as ChartStyleId | null,
+    /** Font set override; null = use the theme's own font. */
+    fontOverride: null as string | null,
     confirmReq: null as ConfirmRequest | null,
   }),
   getters: {
     loading: s => s.loaderCount > 0,
+    isDark: s => themeById(s.theme).mode === 'dark',
+    font: s => fontById(s.fontOverride ?? themeById(s.theme).font),
+    chartStyle: s => chartStyleById(s.chartStyleOverride ?? themeById(s.theme).chartStyle),
   },
   actions: {
     toast(message: string, kind: ToastKind = 'info', timeout = 4000) {
@@ -35,16 +47,35 @@ export const useUiStore = defineStore('ui', {
       return new Promise(resolve => { this.confirmReq = { ...opts, resolve } })
     },
     answerConfirm(ok: boolean) { this.confirmReq?.resolve(ok); this.confirmReq = null },
-    setTheme(t: 'dark' | 'light') {
-      this.theme = t
+    setTheme(id: string) {
+      const t = themeById(id)
+      this.theme = t.id
       if (import.meta.client) {
-        document.documentElement.classList.toggle('dark', t === 'dark')
-        localStorage.setItem('tj-theme', t) // UI preference only, not sensitive
+        applyTheme(t)
+        applyFont(fontById(this.fontOverride ?? t.font))
+        localStorage.setItem('tj-theme', t.id) // UI preference only, not sensitive
+        localStorage.setItem(`tj-theme-${t.mode}`, t.id)
+      }
+    },
+    /** Sun/moon button: flip between the last light and the last dark theme. */
+    toggleMode() {
+      this.setTheme(pairedTheme(this.theme, { dark: localStorage.getItem('tj-theme-dark') ?? undefined, light: localStorage.getItem('tj-theme-light') ?? undefined }).id)
+    },
+    setChartStyle(id: string | null) {
+      this.chartStyleOverride = isChartStyleId(id) ? id : null
+      if (import.meta.client) localStorage.setItem('tj-chart-style', this.chartStyleOverride ?? '')
+    },
+    setFont(id: string | null) {
+      this.fontOverride = isFontId(id) ? id : null
+      if (import.meta.client) {
+        applyFont(fontById(this.fontOverride ?? themeById(this.theme).font))
+        localStorage.setItem('tj-font', this.fontOverride ?? '')
       }
     },
     initClientPrefs() {
-      const t = localStorage.getItem('tj-theme')
-      if (t === 'light' || t === 'dark') this.setTheme(t)
+      this.fontOverride = isFontId(localStorage.getItem('tj-font')) ? localStorage.getItem('tj-font') : null
+      this.setChartStyle(localStorage.getItem('tj-chart-style'))
+      this.setTheme(localStorage.getItem('tj-theme') ?? DEFAULT_THEME)
       this.sidebarCollapsed = localStorage.getItem('tj-sidebar') === '1'
     },
     toggleSidebar() {

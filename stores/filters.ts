@@ -12,7 +12,7 @@ export const useFiltersStore = defineStore('filters', {
     accountId: null as string | null, // null = all accounts
   }),
   getters: {
-    /** Query params understood by every analytics endpoint (see docs/API_CONTRACT.md). */
+    /** Filter params understood by every analytics operation (services/local/analytics.ts). */
     query: (s): Record<string, string> => {
       const q: Record<string, string> = {}
       if (s.range.from) q.from = s.range.from

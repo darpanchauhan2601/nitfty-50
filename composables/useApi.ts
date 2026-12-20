@@ -1,4 +1,5 @@
-import { ENDPOINTS, type EndpointKey } from '~/shared/endpoints'
+import type { LocalKey } from '~/services/keys'
+import { HANDLERS } from '~/services/local'
 
 export interface ApiOptions {
   query?: Record<string, unknown>
@@ -11,29 +12,23 @@ export interface ApiOptions {
   hideSnackbar?: boolean // suppress the error toast
 }
 
-/** Pull a human-readable message out of an error from Setu or Nitro. */
+/** Pull a human-readable message out of a local-handler or network error. */
 export function apiErrorMessage(err: any): string {
   const d = err?.data?.data ?? err?.data
   return d?.error?.message ?? d?.message ?? err?.statusMessage ?? err?.message ?? 'Something went wrong. Please retry.'
 }
 
 /**
- * Calls a Setu endpoint through the Nitro proxy: /api/setu/<key>.
- * The HTTP method is defined by the endpoint map on the server, so GET keys send `query` and others send `body`.
+ * Runs an operation. Each key is a local handler (services/local/*) that uses the single Setu API
+ * for storage and computes everything else in the browser.
  */
 export function useApi() {
   const ui = useUiStore()
-  const requestFetch = useRequestFetch() // forwards cookies during SSR
 
-  async function call<T = unknown>(key: EndpointKey, opts: ApiOptions = {}): Promise<T> {
-    const isGet = ENDPOINTS[key][0] === 'GET'
+  async function call<T = unknown>(key: LocalKey, opts: ApiOptions = {}): Promise<T> {
     if (opts.loader) ui.showLoader()
     try {
-      const res = await requestFetch<T>(`/api/setu/${key}`, {
-        method: isGet ? 'GET' : 'POST',
-        query: opts.query as Record<string, any> | undefined,
-        body: isGet ? undefined : ((opts.body ?? {}) as Record<string, any>),
-      })
+      const res = await HANDLERS[key]({ query: (opts.query ?? {}) as Record<string, any>, body: opts.body ?? {} })
       if (opts.message) ui.toast(opts.message, 'success')
       else if (opts.save) ui.toast('Saved successfully', 'success')
       else if (opts.delete) ui.toast('Deleted successfully', 'success')
