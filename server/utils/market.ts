@@ -127,6 +127,25 @@ async function upstoxCandles(path: string, ttlSec: number, intraday: boolean): P
   })
 }
 
+/** A candle with traded volume and open interest (F&O contracts; 0 for indices). */
+export interface FlowBar extends Bar { v: number; oi: number }
+
+/** Upstox candles keeping volume and open interest (futures/options), for one request path. */
+export function upstoxFlow(path: string, ttlSec: number): Promise<FlowBar[]> {
+  return cached(`upstoxflow:${path}`, ttlSec, async () => {
+    const r = await fetch(`https://api.upstox.com/v3/historical-candle/${path}`, { headers: { Accept: 'application/json', 'User-Agent': UA }, signal: AbortSignal.timeout(15_000) })
+    if (!r.ok) throw createError({ statusCode: 502, statusMessage: `Upstox HTTP ${r.status}` })
+    const j: any = await r.json()
+    const out: FlowBar[] = []
+    for (const c of j?.data?.candles ?? []) {
+      const t = Math.floor(Date.parse(c[0]) / 1000)
+      if (!Number.isFinite(t) || typeof c[4] !== 'number') continue
+      out.push({ t, o: c[1], h: c[2], l: c[3], c: c[4], v: Number(c[5]) || 0, oi: Number(c[6]) || 0 })
+    }
+    return out.sort((a, b) => a.t - b.t)
+  })
+}
+
 const upstoxWindow = (from: string, to: string, ttlSec: number) => upstoxCandles(`${UPSTOX_KEY}/minutes/5/${to}/${from}`, ttlSec, true)
 
 /** Today's NIFTY 1-minute candles (Upstox intraday, NSE feed, no login). Empty before 09:15 and on holidays. */
@@ -179,7 +198,8 @@ export async function niftyHistory5m(untilDay: string, months = 6): Promise<Bar[
     a = new Date(b)
     a.setUTCDate(a.getUTCDate() + 1)
   }
-  const parts = await Promise.all(windows.map(([f, t]) => upstoxWindow(f, t, 86_400)))
+  // long look-backs (the trend record) skip a month Upstox refuses instead of failing the whole history
+  const parts = await Promise.all(windows.map(([f, t]) => (months > 6 ? upstoxWindow(f, t, 86_400).catch(() => [] as Bar[]) : upstoxWindow(f, t, 86_400))))
   const seen = new Set<number>()
   return parts.flat().filter(b => (seen.has(b.t) ? false : (seen.add(b.t), true))).sort((a, b) => a.t - b.t)
 }

@@ -23,7 +23,11 @@ const plannedRR = computed(() => {
   if (!x?.stopLoss || !x.target || !toNum(x.avgEntryPrice)) return null
   return riskReward(x.direction, toNum(x.avgEntryPrice), toNum(x.stopLoss), toNum(x.target))
 })
-const totalPnl = computed(() => toNum(trade.value?.netPnl) + toNum(trade.value?.unrealizedPnl))
+const live = useLivePnl()
+const livePos = computed(() => (trade.value ? live.byId.value.get(trade.value.id) ?? null : null))
+/** live (Upstox 1m) when available, else from the LTP you saved */
+const openPnl = computed(() => (livePos.value?.open ?? (trade.value?.unrealizedPnl == null ? null : toNum(trade.value.unrealizedPnl))))
+const totalPnl = computed(() => toNum(trade.value?.netPnl) + (openPnl.value ?? 0))
 const execFees = computed(() => execs.value.reduce((s, e) => s + toNum(e.fees), 0))
 const hasContext = computed(() => { const x = trade.value; return !!x && !!(x.spotAtEntry || x.spotAtExit || x.entryTrigger || x.chartTimeframe || x.marketOpenType || x.atPreMarkedLevel !== null || x.mfePrice || x.maePrice || x.confluences?.length) })
 const chargeLabel = (k: string) => CHARGE_KINDS.find(c => c.v === k)?.l ?? k
@@ -127,8 +131,8 @@ const chartCount = ref(0)
           </div>
           <div class="num mt-1 text-xs text-muted">Qty {{ qty(t.totalEntryQty) }} in · {{ qty(t.totalExitQty) }} out</div>
         </div>
-        <UiStatTile label="Open qty" :value="qty(t.openQty)" :hint="isOpen ? (t.currentMarketPrice ? `LTP ${num(t.currentMarketPrice, 2)}` : 'No LTP set') : 'Position closed'" />
-        <UiStatTile label="Unrealized" :value="t.unrealizedPnl !== null ? money(t.unrealizedPnl, { sign: true }) : '—'" tone="pnl" :raw="t.unrealizedPnl" :hint="isOpen ? `Total ${money(totalPnl, { sign: true })}` : 'Closed: realized only'" />
+        <UiStatTile label="Open qty" :value="qty(t.openQty)" :hint="isOpen ? (livePos?.ltp != null ? `Live ${num(livePos.ltp, 2)}${livePos.pct !== null ? ` (${livePos.pct >= 0 ? '+' : ''}${livePos.pct}%)` : ''}` : t.currentMarketPrice ? `LTP ${num(t.currentMarketPrice, 2)}` : 'No LTP set') : 'Position closed'" />
+        <UiStatTile :label="isOpen && livePos?.ltp != null ? 'Live P&L' : 'Unrealized'" :value="openPnl !== null ? money(openPnl, { sign: true }) : '—'" tone="pnl" :raw="openPnl" :hint="isOpen ? `Total ${money(totalPnl, { sign: true })}${livePos?.atStop != null ? ` · at SL ${money(livePos.atStop, { sign: true })}` : ''}${livePos?.atTarget != null ? ` · at target ${money(livePos.atTarget, { sign: true })}` : ''}` : 'Closed: realized only'" />
       </div>
 
       <!-- LTP + plan -->

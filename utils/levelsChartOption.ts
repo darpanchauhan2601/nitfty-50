@@ -37,6 +37,10 @@ export interface LevelsChartInput {
   colorRef?: number
   /** draw the EMA 200 line (needs `e200` on the bars) */
   ema?: boolean
+  /** extra horizontal reference lines (OI walls, volume POC) */
+  refLines?: { price: number; label: string; color: 'gain' | 'loss' | 'muted' | 'brand'; dashed?: boolean; width?: number }[]
+  /** one candle per session: date labels, no session separators, future slots are the next weekdays */
+  daily?: boolean
 }
 
 const TL_STYLE = { D: { width: 2.4, type: 'solid', tag: 'D' }, '15m': { width: 1.5, type: 'solid', tag: '15m' }, '5m': { width: 1, type: 'dotted', tag: '5m' } } as const
@@ -58,27 +62,36 @@ export function levelsChartOption(p: LevelsChartInput, c: Colors, fontSans: stri
   const futT: number[] = []
   const futX: number[] = []
   for (let k = 0, t = bars.at(-1)?.t ?? 0, x = bars.at(-1)?.x ?? 0; k < (p.future ?? 0) && n; k++) {
-    t += step * 60
-    x += step
-    if (istMinute(t) >= 15 * 60 + 30) t += (24 * 60 - 375) * 60
+    if (p.daily) {
+      do t += 86_400; while ([0, 6].includes(new Date((t + 19_800) * 1000).getUTCDay()))
+      x += 375
+    } else {
+      t += step * 60
+      x += step
+      if (istMinute(t) >= 15 * 60 + 30) t += (24 * 60 - 375) * 60
+    }
     futT.push(t); futX.push(x)
   }
   const total = n + futT.length
   const lo = Math.min(...bars.map(b => b.l))
   const hi = Math.max(...bars.map(b => b.h))
   const pad = (hi - lo) * 0.15 || 20
-  // draw zones inside the visible price window, plus the ones a setup points at
-  const inView = (z: Zone) => z.high >= lo - pad && z.low <= hi + pad
-  const zones = p.zones.filter(z => inView(z) && z.strength >= 2)
-  // 5m swings away from every bigger zone: a thin dotted line each
-  const m5 = p.zones.filter(z => inView(z) && z.strength < 2 && z.kinds.includes('SWING_5'))
+  // zones where the loaded candles traded, and every zone within 3% of the price: past a fresh low or high the next
+  // levels are exactly the ones price has not visited lately. The y axis still fits the candles; far zones clip.
+  const ref = p.colorRef ?? p.price
+  const inView = (z: Zone) => (z.high >= lo - pad && z.low <= hi + pad) || Math.abs(z.mid - ref) <= ref * 0.03
+  // daily candles: price spans thousands of points, so only the stronger zones (the rest crowd into one band)
+  const zones = p.zones.filter(z => inView(z) && z.strength >= (p.daily ? 3 : 2))
+  // weaker levels (5m swings away from bigger zones, single daily levels such as S2 or a round 500): a dotted line each
+  const m5 = p.daily ? [] : p.zones.filter(z => inView(z) && z.strength < 2)
   // setup zones the y axis stretches to include when they are near the visible candles
   const focusLo = Math.min(Infinity, ...p.focus.map(f => f.low))
   const focusHi = Math.max(-Infinity, ...p.focus.map(f => f.high))
 
-  const labels = bars.map((b, i) => (i === 0 || istDay(bars[i - 1]!.t) !== istDay(b.t)
-    ? new Date(b.t * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
-    : istClock(b.t))).concat(futT.map(t => istClock(t)))
+  const dateLbl = (t: number) => new Date(t * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
+  const labels = p.daily
+    ? bars.map(b => dateLbl(b.t)).concat(futT.map(dateLbl))
+    : bars.map((b, i) => (i === 0 || istDay(bars[i - 1]!.t) !== istDay(b.t) ? dateLbl(b.t) : istClock(b.t))).concat(futT.map(t => istClock(t)))
 
   const named: { name: string; v: number }[] = []
   if (p.levels) {
@@ -120,7 +133,7 @@ export function levelsChartOption(p: LevelsChartInput, c: Colors, fontSans: stri
   }))
 
   // a dashed vertical line where each new session starts
-  const dayStarts = bars.map((b, i) => (i > 0 && istDay(bars[i - 1]!.t) !== istDay(b.t) ? i : -1)).filter(i => i > 0)
+  const dayStarts = p.daily ? [] : bars.map((b, i) => (i > 0 && istDay(bars[i - 1]!.t) !== istDay(b.t) ? i : -1)).filter(i => i > 0)
   const daySep = dayStarts.map(i => ({
     xAxis: i, lineStyle: { color: alpha(c.muted, 0.6), type: 'dashed', width: 1 },
     label: { show: true, position: 'insideEndTop', color: c.muted, fontSize: 10, formatter: new Date(bars[i]!.t * 1000).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) },
@@ -165,7 +178,7 @@ export function levelsChartOption(p: LevelsChartInput, c: Colors, fontSans: stri
         const chg = b.c - b.o
         const live = p.formingLast && k.dataIndex === n - 1 ? ' · <b>forming</b>' : ''
         const e = p.ema && typeof b.e200 === 'number' ? `<br/><span style="color:${EMA_COL}">EMA 200 ${b.e200.toFixed(2)}</span> · close ${b.c >= b.e200 ? 'above' : 'below'} by ${Math.abs(b.c - b.e200).toFixed(1)}` : ''
-        return `${istDay(b.t)} ${istClock(b.t)}${live}<br/>O ${b.o.toFixed(2)} · H ${b.h.toFixed(2)}<br/>L ${b.l.toFixed(2)} · C ${b.c.toFixed(2)}<br/><span style="color:${chg >= 0 ? c.gain : c.loss}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}</span> · range ${(b.h - b.l).toFixed(2)}${e}`
+        return `${istDay(b.t)}${p.daily ? '' : ` ${istClock(b.t)}`}${live}<br/>O ${b.o.toFixed(2)} · H ${b.h.toFixed(2)}<br/>L ${b.l.toFixed(2)} · C ${b.c.toFixed(2)}<br/><span style="color:${chg >= 0 ? c.gain : c.loss}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}</span> · range ${(b.h - b.l).toFixed(2)}${e}`
       },
     },
     xAxis: { type: 'category', data: labels, boundaryGap: true, axisLine: { lineStyle: { color: c.line } }, axisTick: { show: false }, axisLabel: { color: c.muted, fontSize: 11 } },
@@ -195,7 +208,7 @@ export function levelsChartOption(p: LevelsChartInput, c: Colors, fontSans: stri
             const col = sup ? c.gain : c.loss
             return [
               { yAxis: z.low, itemStyle: { color: alpha(col, 0.06 + z.strength * 0.035), borderColor: alpha(col, 0.5), borderWidth: z.strength >= 4 ? 1 : 0 },
-                label: { show: z.strength >= 3, position: 'insideLeft', color: col, fontSize: 10, formatter: `${sup ? 'S' : 'R'} ${fmt(z.low)}–${fmt(z.high)}` } },
+                label: { show: z.strength >= (p.daily ? 5 : 3), position: 'insideLeft', color: col, fontSize: 10, formatter: `${sup ? 'S' : 'R'} ${fmt(z.low)}–${fmt(z.high)}` } },
               { yAxis: z.high },
             ]
           }),
@@ -206,7 +219,9 @@ export function levelsChartOption(p: LevelsChartInput, c: Colors, fontSans: stri
             { yAxis: p.price, lineStyle: { color: c.brand, type: 'solid', width: 1 }, label: { color: '#fff', backgroundColor: c.brand, padding: [2, 4], borderRadius: 2, formatter: `${p.officialClose ? 'Close ' : ''}${p.price.toFixed(2)}`, position: 'end' } },
             ...markLabels,
             ...daySep,
-            ...m5.map(z => ({ yAxis: z.mid, lineStyle: { color: alpha(z.mid <= (p.colorRef ?? p.price) ? c.gain : c.loss, 0.55), type: 'dotted', width: 1 }, label: { show: false } })),
+            ...(p.refLines ?? []).map(r => ({ yAxis: r.price, lineStyle: { color: alpha(c[r.color], 0.9), type: r.dashed ? 'dashed' : 'solid', width: r.width ?? 1.5 }, label: { color: c[r.color], fontSize: 10, position: 'insideEndTop', formatter: r.label } })),
+            ...m5.map(z => ({ yAxis: z.mid, lineStyle: { color: alpha(z.mid <= ref ? c.gain : c.loss, 0.55), type: 'dotted', width: 1 },
+              label: { show: z.kinds.some(k => k !== 'SWING_5' && k !== 'SWING'), position: 'insideStartTop', color: alpha(z.mid <= ref ? c.gain : c.loss, 0.8), fontSize: 9, formatter: `${z.label} ${fmt(z.mid)}` } })),
             ...named.map(l => ({ yAxis: l.v, lineStyle: { color: c.muted, type: 'dashed', width: 1 }, label: { color: c.muted, fontSize: 10, position: 'end', formatter: `${l.name} ${fmt(l.v)}` } })),
           ],
         },

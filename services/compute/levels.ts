@@ -259,6 +259,36 @@ export function with5mSwings(zones: Zone[], bars5: Bar[], price: number, session
 }
 
 /**
+ * Adds 2-day daily swing highs/lows (the last `back` sessions before `day`) for display: a day whose high (low) beat
+ * the 2 sessions on each side. Inside a zone it only tags nothing (the zone already covers it); away from every zone
+ * it becomes a weak daily level (strength 1, score 0) labelled with its dates. The rule's zones are untouched.
+ */
+export function withDailySwings(zones: Zone[], daily: Bar[], day: string, price: number, back = 120): Zone[] {
+  const tol = price * 0.0006
+  const minHalf = price * 0.00016
+  const prior = daily.filter(b => istDay(b.t) < day).slice(-back)
+  const pts = swings(prior, 2)
+    .filter(s => Math.abs(s.p - price) <= price * 0.03 && !zones.some(z => s.p >= z.low - tol / 2 && s.p <= z.high + tol / 2))
+    .sort((a, b) => a.p - b.p)
+  const groups: typeof pts[] = []
+  for (const s of pts) {
+    const g = groups.at(-1)
+    if (g && s.p - g[0]!.p <= tol) g.push(s)
+    else groups.push([s])
+  }
+  const date = (t: number) => new Date((t + IST_OFFSET) * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  const extra = groups.map((g): Zone => {
+    const lo = g[0]!.p
+    const hi = g.at(-1)!.p
+    const mid = (lo + hi) / 2
+    const half = Math.max(minHalf, (hi - lo) / 2)
+    const kind = g.every(s => s.kind === 'L') ? 'low' : g.every(s => s.kind === 'H') ? 'high' : 'high/low'
+    return { id: `d2-${Math.round(mid)}`, low: rnd(mid - half), high: rnd(mid + half), mid: rnd(mid), score: 0, strength: 1, kinds: ['DAILY_SWING'], turns: g.length, label: `Daily ${kind} ${g.map(s => date(s.t)).join(', ')}` }
+  })
+  return [...zones, ...extra].sort((a, b) => a.mid - b.mid)
+}
+
+/**
  * Daily bars as points on the intraday x axis (trading minutes, the middle of each session), so daily trendlines
  * can be drawn on the 5m chart. `days` are the chart's sessions; daily bars before them get negative x.
  */

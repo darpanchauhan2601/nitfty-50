@@ -7,6 +7,7 @@
 import type { AppSettings } from '~/types/reports'
 import { OPEN_LABEL, TF_LABEL, emaPosition, istClock, lineAt, type LevelTf, type Side, type Trade } from '~/services/compute/levels'
 import { toNum } from '~/utils/finance'
+import type { FlowsResp } from '~/components/scanner/FlowsPanel.vue'
 
 definePageMeta({ title: 'Chart Scanner' })
 useHead({ title: 'Chart Scanner · Ledger' })
@@ -17,15 +18,17 @@ const minRR = useLocalStorage('tj-scan-minrr', 1.5)
 const extraStop = useLocalStorage('tj-scan-extrastop', 0)
 const delta = useLocalStorage('tj-scan-delta', 0.5)
 const maxLoss = useLocalStorage('tj-scan-maxloss', 1500)
-type Tf = '1m' | '3m' | '5m' | '15m'
-const TFS: Tf[] = ['1m', '3m', '5m', '15m']
-const TF_MIN: Record<Tf, number> = { '1m': 1, '3m': 3, '5m': 5, '15m': 15 }
-const TF_WINDOW: Record<Tf, number> = { '1m': 150, '3m': 100, '5m': 75, '15m': 50 }
+type Tf = '1m' | '3m' | '5m' | '15m' | '1D'
+const TFS: Tf[] = ['1m', '3m', '5m', '15m', '1D']
+const TF_MIN: Record<Tf, number> = { '1m': 1, '3m': 3, '5m': 5, '15m': 15, '1D': 375 }
+const TF_WINDOW: Record<Tf, number> = { '1m': 150, '3m': 100, '5m': 75, '15m': 50, '1D': 120 }
 /** empty slots on the right, like Groww: about an hour ahead (15m: a session) */
-const FUTURE: Record<Tf, number> = { '1m': 45, '3m': 25, '5m': 15, '15m': 12 }
+const FUTURE: Record<Tf, number> = { '1m': 45, '3m': 25, '5m': 15, '15m': 12, '1D': 10 }
 const tf = useLocalStorage<Tf>('tj-scan-tf', '5m')
 const showPivots = ref(false)
 const showEma = useLocalStorage('tj-scan-ema', true)
+const showOi = useLocalStorage('tj-scan-oi', true)
+const showVol = useLocalStorage('tj-scan-vol', false)
 /** which timeframes' levels and trendlines to draw */
 const LV_TFS: LevelTf[] = ['D', '15m', '5m']
 const lvTf = useLocalStorage<LevelTf[]>('tj-scan-lvtf', ['D', '15m', '5m'])
@@ -42,11 +45,31 @@ const visibility = useDocumentVisibility()
 useIntervalFn(() => { if (data.value?.market === 'OPEN' && visibility.value === 'visible' && !pending.value) refresh() }, 30_000)
 
 const d = computed(() => data.value ?? null)
+
+/* ---- option OI and futures volume (where sellers and buyers sit) ---- */
+const flows = useFetch<FlowsResp>('/api/scanner/flows', { lazy: true, server: false })
+useIntervalFn(() => { if (data.value?.market === 'OPEN' && visibility.value === 'visible' && !flows.pending.value) flows.refresh() }, 120_000)
+const oiData = computed(() => (flows.data.value && !('error' in flows.data.value.oi) ? flows.data.value.oi : null))
+const volData = computed(() => (flows.data.value && !('error' in flows.data.value.volume) ? flows.data.value.volume : null))
+const lakh = (v: number) => `${(v / 1e5).toLocaleString('en-IN', { maximumFractionDigits: v >= 1e7 ? 0 : 1 })} L`
+const refLines = computed(() => {
+  const out: { price: number; label: string; color: 'gain' | 'loss' | 'muted' | 'brand'; dashed?: boolean; width?: number }[] = []
+  if (showOi.value && oiData.value) {
+    oiData.value.walls.resistance.slice(0, 2).forEach((w, i) => out.push({ price: w.strike, label: `CE wall ${w.strike} · ${lakh(w.oi)}`, color: 'loss', dashed: i > 0, width: i ? 1 : 2 }))
+    oiData.value.walls.support.slice(0, 2).forEach((w, i) => out.push({ price: w.strike, label: `PE wall ${w.strike} · ${lakh(w.oi)}`, color: 'gain', dashed: i > 0, width: i ? 1 : 2 }))
+  }
+  if (showVol.value && volData.value?.poc) {
+    out.push({ price: volData.value.poc, label: `Volume POC ${Math.round(volData.value.poc)}`, color: 'muted', width: 2 })
+    for (const n of volData.value.nodes.slice(0, 4)) if (Math.abs(n.price - volData.value.poc) > 10) out.push({ price: n.price, label: `High volume ${Math.round(n.price)}`, color: 'muted', dashed: true, width: 1 })
+  }
+  return out
+})
 const bars = computed(() => {
   const v = d.value
   if (!v) return []
   if (tf.value === '1m') return v.bars1.length ? v.bars1 : v.bars5
   if (tf.value === '3m') return v.bars3.length ? v.bars3 : v.bars5
+  if (tf.value === '1D') return v.barsD
   return tf.value === '5m' ? v.bars5 : v.bars15
 })
 const formingLast = computed(() => {
@@ -64,7 +87,8 @@ onKeyStroke(['f', 'F'], (e) => {
   toggleFull()
 })
 const chartZones = computed(() => (d.value?.zones ?? []).filter(z => z.tfs.some(t => lvTf.value.includes(t))))
-const chartLines = computed(() => (d.value?.linesAll ?? []).filter(l => lvTf.value.includes(l.tf ?? '15m')))
+// on daily candles only daily trendlines make sense
+const chartLines = computed(() => (d.value?.linesAll ?? []).filter(l => lvTf.value.includes(l.tf ?? '15m') && (tf.value !== '1D' || l.tf === 'D')))
 const xNow = computed(() => d.value?.bars5.at(-1)?.x ?? 0)
 /** EMA 200 on the chart's timeframe, now */
 const emaNow = computed(() => { const e = bars.value.at(-1)?.e200; return typeof e === 'number' ? e : null })
@@ -120,6 +144,8 @@ const entryTime = (t: Trade) => istClock(entry.value === 'CLOSE' ? t.t + 300 : t
     <div v-else-if="!d" class="card h-[520px] animate-pulse bg-raised/40" />
 
     <template v-else>
+      <ScannerTodayTrend :flows="flows.data.value ?? null" :market-open="d.market === 'OPEN'" />
+
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div class="card p-4">
           <div class="label">NIFTY 50</div>
@@ -166,6 +192,8 @@ const entryTime = (t: Trade) => istClock(entry.value === 'CLOSE' ? t.t + 300 : t
             <button v-for="t in TFS" :key="t" class="pill" :class="tf === t ? 'pill-on' : ''" @click="tf = t">{{ t }}</button>
             <button class="pill" :class="showPivots ? 'pill-on' : ''" @click="showPivots = !showPivots">Pivots</button>
             <button class="pill" :class="showEma ? 'pill-on' : ''" title="200-period EMA on the chart's timeframe" @click="showEma = !showEma">EMA 200</button>
+            <button class="pill" :class="showOi ? 'pill-on' : ''" title="Biggest option OI walls: CE writers above, PE writers below" @click="showOi = !showOi">OI walls</button>
+            <button class="pill" :class="showVol ? 'pill-on' : ''" title="Futures volume profile: most traded prices" @click="showVol = !showVol">Volume</button>
             <span class="mx-1 self-center text-[11px] text-muted">Levels:</span>
             <button v-for="t in LV_TFS" :key="t" class="pill" :class="lvTf.includes(t) ? 'pill-on' : ''" :title="`Show ${TF_LABEL[t]} support/resistance and trendlines`" @click="toggleLv(t)">{{ t === 'D' ? 'Daily' : t }}</button>
           </div>
@@ -179,10 +207,10 @@ const entryTime = (t: Trade) => istClock(entry.value === 'CLOSE' ? t.t + 300 : t
             </button>
           </div>
         </div>
-        <ScannerLevelsChart :bars="bars" :zones="chartZones" :lines="chartLines" :ema="showEma" :levels="d.levels" :trades="[]" :price="d.price" :focus="focus" :show-pivots="showPivots"
+        <ScannerLevelsChart :bars="bars" :zones="chartZones" :lines="chartLines" :ema="showEma" :daily="tf === '1D'" :ref-lines="refLines" :oi-rows="oiData?.rows" :levels="d.levels" :trades="[]" :price="d.price" :focus="focus" :show-pivots="showPivots"
           :forming-last="formingLast" :future="FUTURE[tf]" :tf-min="TF_MIN[tf]" :official-close="d.market !== 'OPEN' && d.source.startsWith('Upstox')" :window="TF_WINDOW[tf]" :height="isFullscreen ? 'calc(100vh - 120px)' : '480px'" :class="isFullscreen ? 'flex-1' : ''" />
         <p class="mt-1 text-[11px] text-muted">
-          Candles: {{ d.source }}<template v-if="tf === '1m' || tf === '3m'"> · {{ tf }} shows {{ d.market === 'OPEN' ? 'today' : 'the last session' }}</template>.
+          Candles: {{ d.source }}<template v-if="tf === '1m' || tf === '3m'"> · {{ tf }} shows the last 2 sessions</template><template v-else-if="tf === '1D'"> · 1D shows about a year of daily candles (today's builds live) with daily trendlines and EMA 200 (200 days)</template>.
           Dashed candle = still forming. After 3:30 the price line is NSE's official close (average of the last 30 min), which can differ from the last candle, as on Groww. Zones and signals use closed 5m/15m candles only.
           Darker zone = more confirmations. Hover a zone for the % of times zones like it held (and its timeframes), or a trendline for what it is. Levels: Daily / 15m / 5m toggle each timeframe's zones and trendlines; dotted thin lines are 5m swings away from bigger zones (the rule ignores them). Drag the chart (or Shift + mouse wheel) to scroll left/right, mouse wheel to zoom; drag or scroll on the price axis (or + / −) to stretch or squeeze the price scale, double-click it for Auto; the empty space on the right shows where trendlines are heading. 5m keeps 12 sessions, 15m 20. Press F for full screen.
         </p>
@@ -226,6 +254,13 @@ const entryTime = (t: Trade) => istClock(entry.value === 'CLOSE' ? t.t + 300 : t
             </ul>
           </div>
         </div>
+      </div>
+
+      <ScannerLevelMap />
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <ScannerFlowsPanel :data="flows.data.value ?? null" :pending="flows.pending.value" :error="flows.error.value ? ((flows.error.value as any)?.data?.statusMessage ?? flows.error.value.message) : null" :price="d.price" @refresh="flows.refresh()" />
+        <ScannerStopsPanel :entry="entry" :min-r-r="Number(minRR)" :touch-avg-r="d.history.summary.avgR" />
       </div>
 
       <ScannerOpenTypePanel :rows="d.history.byOpen" :open="d.open" :market="d.market" :entry="entry" :sessions="d.history.summary.sessions" :ref-close="d.price" />
@@ -281,6 +316,9 @@ const entryTime = (t: Trade) => istClock(entry.value === 'CLOSE' ? t.t + 300 : t
         </div>
         <ScannerNewsPanel />
       </div>
+
+      <!-- Daily Explanation Module -->
+      <ScannerDailyExplanation />
 
       <p class="text-[11px] text-muted">
         NIFTY spot from Yahoo Finance (free and unofficial, can lag a minute or more; check your broker before acting). Chances and the test are

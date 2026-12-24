@@ -39,6 +39,11 @@ const props = defineProps<{
   tfMin?: number
   /** draw the EMA 200 */
   ema?: boolean
+  /** daily candles */
+  daily?: boolean
+  refLines?: { price: number; label: string; color: 'gain' | 'loss' | 'muted' | 'brand'; dashed?: boolean; width?: number }[]
+  /** option OI by strike, shown when hovering a zone */
+  oiRows?: { strike: number; ce: { oi: number } | null; pe: { oi: number } | null; ceChange: number | null; peChange: number | null }[]
 }>()
 
 const ui = useUiStore()
@@ -118,6 +123,19 @@ function verdict(o: ChartZone['odds']) {
   if (o.heldPct >= 0.4) return { text: 'Coin flip, a bit more often breaks', tone: 'text-warn' }
   return { text: 'Breaks more often than it holds', tone: 'text-loss' }
 }
+/** OI of the option writers who defend this zone: PE writers under support, CE writers over resistance (strike within 30 pts) */
+function oiNear(z: Zone) {
+  const rows = props.oiRows
+  if (!rows?.length) return null
+  const sup = isSup(z)
+  const r = rows.filter(x => x.strike >= z.low - 30 && x.strike <= z.high + 30).sort((a, b) => Math.abs(a.strike - z.mid) - Math.abs(b.strike - z.mid))[0]
+  const leg = r ? (sup ? r.pe : r.ce) : null
+  if (!r || !leg) return null
+  const side = rows.filter(x => (sup ? x.strike <= props.price : x.strike >= props.price)).map(x => (sup ? x.pe?.oi : x.ce?.oi) ?? 0).sort((a, b) => b - a)
+  const rank = side.indexOf(leg.oi) + 1
+  return { strike: r.strike, oi: leg.oi, change: sup ? r.peChange : r.ceChange, rank, big: rank > 0 && rank <= 3 }
+}
+const lk = (v: number) => `${(v / 1e5).toLocaleString('en-IN', { maximumFractionDigits: v >= 1e7 ? 0 : 1 })} L`
 const kindsOf = (z: Zone) => z.kinds.filter(k => k !== 'TRENDLINE').map(k => KIND_LABEL[k]).join(' · ')
 
 const option = computed(() => levelsChartOption({ ...props, zoom: zoom.value, yScale: yScale.value }, chartColors(ui.theme), fontStacks(ui.font).sans))
@@ -152,6 +170,12 @@ const option = computed(() => levelsChartOption({ ...props, zoom: zoom.value, yS
             Last 10 sessions here: touched {{ tip.zone.recent.touches }}×, held {{ tip.zone.recent.held }}, broke {{ tip.zone.recent.broke }}
           </div>
           <div class="num mt-0.5 text-[11px] text-muted">{{ Math.round(Math.abs(tip.zone.mid - price)) }} pts {{ isSup(tip.zone) ? 'below' : 'above' }} the price</div>
+          <div v-if="oiNear(tip.zone)" class="num mt-1 rounded bg-raised px-1.5 py-1 text-[11px]">
+            <template v-for="o in [oiNear(tip.zone)!]" :key="o.strike">
+              {{ isSup(tip.zone) ? 'PE' : 'CE' }} OI at {{ f0(o.strike) }}: <b :class="isSup(tip.zone) ? 'text-gain' : 'text-loss'">{{ lk(o.oi) }}</b><template v-if="o.change !== null"> ({{ o.change >= 0 ? '+' : '−' }}{{ lk(Math.abs(o.change)) }} today)</template>
+              <span class="text-muted"> · {{ o.rank === 1 ? 'the biggest wall on this side' : o.big ? 'a big wall' : 'small' }}</span>
+            </template>
+          </div>
         </template>
         <template v-else-if="tip.line">
           <div class="font-semibold" :class="tip.line.side === 'support' ? 'text-gain' : 'text-loss'">

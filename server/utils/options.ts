@@ -12,15 +12,28 @@ export interface OptionContract { key: string; symbol: string; expiry: string; s
 const IST = 19_800_000
 const ymdIst = (ms: number) => new Date(ms + IST).toISOString().slice(0, 10)
 
-export function niftyContracts(): Promise<OptionContract[]> {
-  return cached('upstox:nifty-options', 12 * 3600, async () => {
+/** NIFTY F&O rows of the instrument list (options and futures). */
+function niftyFo(): Promise<any[]> {
+  return cached('upstox:nifty-fo', 12 * 3600, async () => {
     const r = await fetch('https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz', { signal: AbortSignal.timeout(30_000) })
     if (!r.ok) throw createError({ statusCode: 502, statusMessage: `Upstox instruments HTTP ${r.status}` })
     const all: any[] = JSON.parse(gunzipSync(Buffer.from(await r.arrayBuffer())).toString('utf8'))
-    return all
-      .filter(x => x.segment === 'NSE_FO' && x.name === 'NIFTY' && (x.instrument_type === 'CE' || x.instrument_type === 'PE'))
-      .map(x => ({ key: String(x.instrument_key), symbol: String(x.trading_symbol), expiry: ymdIst(Number(x.expiry)), strike: Number(x.strike_price), type: x.instrument_type, lotSize: Number(x.lot_size) }))
+    return all.filter(x => x.segment === 'NSE_FO' && x.name === 'NIFTY')
   })
+}
+
+export function niftyContracts(): Promise<OptionContract[]> {
+  return cached('upstox:nifty-options', 12 * 3600, async () => (await niftyFo())
+    .filter(x => x.instrument_type === 'CE' || x.instrument_type === 'PE')
+    .map(x => ({ key: String(x.instrument_key), symbol: String(x.trading_symbol), expiry: ymdIst(Number(x.expiry)), strike: Number(x.strike_price), type: x.instrument_type, lotSize: Number(x.lot_size) })))
+}
+
+/** NIFTY futures, nearest expiry first. */
+export async function niftyFutures(): Promise<{ key: string; symbol: string; expiry: string }[]> {
+  return (await niftyFo())
+    .filter(x => x.instrument_type === 'FUT')
+    .map(x => ({ key: String(x.instrument_key), symbol: String(x.trading_symbol), expiry: ymdIst(Number(x.expiry)) }))
+    .sort((a, b) => a.expiry.localeCompare(b.expiry))
 }
 
 /** Listed expiries on or after `day`, nearest first. */

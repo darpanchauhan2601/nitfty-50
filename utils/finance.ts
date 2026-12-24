@@ -204,3 +204,16 @@ export function riskReward(direction: Direction, entry: number, stop: number, ta
   if (risk <= 0) return null
   return reward / risk
 }
+
+/**
+ * The first 1m candle after the entry minute that traded at or through the stop, and where a stop-market order fills:
+ * the stop, or the candle's open when it opened past the stop (gap). Candles are [t, open, high, low], t in seconds.
+ */
+export function stopFill(direction: Direction, stop: number, entryAt: number, m1: [number, number, number, number][]): { t: number; price: number } | null {
+  const from = Math.floor(entryAt / 60) * 60 + 60
+  for (const [t, o, h, l] of m1) {
+    if (t < from) continue
+    if (direction === 'BUY' ? l <= stop : h >= stop) return { t, price: direction === 'BUY' ? Math.min(o, stop) : Math.max(o, stop) }
+  }
+  return null
+}

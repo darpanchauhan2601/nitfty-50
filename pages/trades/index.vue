@@ -97,6 +97,10 @@ async function remove(t: Trade) {
 /* page summary: visible rows only, labelled as such */
 const istTime = (iso: string) => new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso))
 const pageNet = computed(() => data.value.items.reduce((s, t) => s + Number(t.netPnl || 0), 0))
+
+// live premium for open trades (shared with the floating Live P&L card)
+const live = useLivePnl()
+const liveOpen = (t: Trade) => live.byId.value.get(t.id)?.open ?? (t.unrealizedPnl === null ? null : toNum(t.unrealizedPnl))
 </script>
 
 <template>
@@ -219,7 +223,7 @@ const pageNet = computed(() => data.value.items.reduce((s, t) => s + Number(t.ne
           </div>
           <div class="text-right">
             <UiPnl :value="t.netPnl" />
-            <div v-if="t.status === 'OPEN' && t.unrealizedPnl !== null" class="num text-xs" :class="pnlClass(t.unrealizedPnl)">unrl. {{ money(t.unrealizedPnl, { sign: true }) }}</div>
+            <div v-if="t.status === 'OPEN' && liveOpen(t) !== null" class="num text-xs font-medium" :class="pnlClass(liveOpen(t))"><span v-if="live.byId.value.get(t.id)?.ltp != null" class="mr-0.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-brand" />{{ live.byId.value.get(t.id)?.ltp != null ? 'live' : 'unrl.' }} {{ money(liveOpen(t), { sign: true }) }}</div>
             <div v-else-if="t.rMultiple !== null" class="num text-xs" :class="pnlClass(t.rMultiple)">{{ num(t.rMultiple, 2) }}R</div>
           </div>
         </div>
@@ -281,11 +285,11 @@ const pageNet = computed(() => data.value.items.reduce((s, t) => s + Number(t.ne
       </template>
       <template #cell-avgEntryPrice="{ row }">
         <div class="num">{{ num(row.avgEntryPrice, 2) }}</div>
-        <div class="num text-xs text-muted">→ {{ row.avgExitPrice !== null ? num(row.avgExitPrice, 2) : row.currentMarketPrice ? `LTP ${num(row.currentMarketPrice, 2)}` : '—' }}</div>
+        <div class="num text-xs text-muted">→ {{ row.avgExitPrice !== null ? num(row.avgExitPrice, 2) : live.byId.value.get(row.id)?.ltp != null ? `live ${num(live.byId.value.get(row.id)!.ltp, 2)}` : row.currentMarketPrice ? `LTP ${num(row.currentMarketPrice, 2)}` : '—' }}</div>
       </template>
       <template #cell-netPnl="{ row }">
         <UiPnl :value="row.netPnl" />
-        <div v-if="row.status === 'OPEN' && row.unrealizedPnl !== null" class="num text-xs" :class="pnlClass(row.unrealizedPnl)">unrl. {{ money(row.unrealizedPnl, { sign: true }) }}</div>
+        <div v-if="row.status === 'OPEN' && liveOpen(row) !== null" class="num text-xs font-medium" :class="pnlClass(liveOpen(row))"><span v-if="live.byId.value.get(row.id)?.ltp != null" class="mr-0.5 inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-brand" />{{ live.byId.value.get(row.id)?.ltp != null ? 'live' : 'unrl.' }} {{ money(liveOpen(row), { sign: true }) }}</div>
         <div v-else class="num text-xs text-muted">chg {{ money(row.charges) }}</div>
       </template>
       <template #cell-rMultiple="{ row }"><span class="num" :class="pnlClass(row.rMultiple)">{{ row.rMultiple !== null ? `${num(row.rMultiple, 2)}R` : '—' }}</span></template>

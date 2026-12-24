@@ -16,6 +16,6 @@ const showFilters = computed(() => !!route.meta.filters)
       </main>
     </div>
     <AppOverlays />
-    <ClientOnly><AppNewsAlerts /></ClientOnly>
+    <ClientOnly><AppNewsAlerts /><AppLivePositions /></ClientOnly>
   </div>
 </template>

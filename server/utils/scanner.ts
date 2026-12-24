@@ -1,8 +1,9 @@
 import {
   DEFAULT_RULE, GAP_PCT, IST_OFFSET, SESSION_MIN, aggregate, buildZones, byOpenType, lineAt, dailyLevels as dailyLevelsFor, dayInfo, istDay, istMinute, nextSetups, oddsFor, oddsTable,
-  ema, prepareDays, trendlinesAll, with5mSwings, zoneReactions, zoneTfs, runDays, runSession, sessions, setupLadder, summarize, trendlines, withX, type Bar, type NextSetup, type RuleOpts,
+  ema, prepareDays, trendlinesAll, with5mSwings, withDailySwings, zoneReactions, zoneTfs, runDays, runSession, sessions, setupLadder, summarize, trendlines, withX, type Bar, type NextSetup, type RuleOpts,
 } from '../../services/compute/levels'
 import { cached, chart, niftyDaily, niftyDay1m, niftyHistory5m, niftyToday1m } from './market'
+import { levelMap, next15 } from '../../services/compute/levelMap'
 
 export const ruleFrom = (q: Record<string, unknown>): RuleOpts => {
   const rr = Number(q.minRR)
@@ -21,6 +22,18 @@ const nowSec = () => Math.floor(Date.now() / 1000)
 function withEma(bars: Bar[], days: string[], keep: number) {
   const e = ema(bars.map(b => b.c), 200)
   return withX(bars.map((b, i) => ({ ...b, e200: e[i] ?? null })).slice(-keep), days)
+}
+/** Daily candles with EMA 200 (computed over all ~2 years), x = the middle of each session on the intraday axis. */
+function dailyBars(daily: Bar[], cur: { day: string; bars: Bar[] }, price: number, days: string[], done: boolean) {
+  const prior = daily.filter(b => istDay(b.t) < cur.day)
+  const own = daily.find(b => istDay(b.t) === cur.day)
+  const b0 = cur.bars[0]
+  const todayBar: Bar | null = done && own ? own
+    : b0 ? { t: b0.t, o: b0.o, h: Math.max(...cur.bars.map(b => b.h), price), l: Math.min(...cur.bars.map(b => b.l), price), c: price } : own ?? null
+  const all = todayBar ? [...prior, todayBar] : prior
+  const e = ema(all.map(b => b.c), 200)
+  const last = days.length - 1
+  return all.map((b, j) => ({ ...b, e200: e[j] ?? null, x: (last - (all.length - 1 - j)) * SESSION_MIN + Math.floor(SESSION_MIN / 2) })).slice(-250)
 }
 const lastSessions = (bars: Bar[], k: number) => { const d = [...new Set(bars.map(b => istDay(b.t)))].slice(-k); return bars.filter(b => d.includes(istDay(b.t))).length }
 const ema200Now = (bars: Bar[]) => ema(bars.map(b => b.c), 200).at(-1) ?? null
@@ -63,7 +76,7 @@ async function niftyBars(now: number): Promise<{ daily: Bar[]; bars5: Bar[]; bar
  * ~6 months of completed sessions (Upstox 5m history, up to yesterday) with the levels known at each open.
  * Falls back to Yahoo's 60 days if Upstox is unreachable.
  */
-async function preparedHistory(now: number) {
+export async function preparedHistory(now: number) {
   const until = istDay(now)
   return cached(`prep:${until}`, 6 * 3600, async () => {
     const daily = await niftyDaily(until, 2).catch(async () => (await chart('^NSEI', '1d', '2y', 3600)).bars)
@@ -112,7 +125,12 @@ export async function liveScan(opts: RuleOpts) {
   const to15 = (list: typeof closed) => withX(aggregate(list.flatMap(s => s.bars), 15), days)
 
   const live15 = to15([...before.slice(curClosed.length ? -9 : -10), ...(curClosed.length ? [closed.at(-1)!] : [])])
-  const { zones, levels } = buildZones(daily, live15, day, price)
+  // after the close, levels are for the next session: this session's high/low/close become PDH/PDL/PDC
+  const done = sessionDone(day, now)
+  const dailyNext = done && !daily.some(b => istDay(b.t) === day)
+    ? [...daily, { t: cur.bars[0]!.t, o: cur.bars[0]!.o, h: Math.max(...cur.bars.map(b => b.h)), l: Math.min(...cur.bars.map(b => b.l)), c: price }]
+    : daily
+  const { zones, levels } = buildZones(dailyNext, live15, done ? nextWeekday(day) : day, price)
   const lines = trendlines(live15.slice(-6 * 25))
   const xNow = withX([chartBars.at(-1)!], days)[0]!.x
   const setups = nextSetups(price, xNow, zones, lines, opts)
@@ -131,7 +149,8 @@ export async function liveScan(opts: RuleOpts) {
   const oddsOf = (s: typeof setups.long) => (s && !s.zone.line ? oddsFor(hist.odds, s.side, s.zone.strength) : null)
 
   const prevClose = daily.filter((b: Bar) => istDay(b.t) < day).at(-1)?.c ?? null
-  const open = levels ? dayInfo(cur.bars, levels) : null
+  const curLevels = done ? dailyLevelsFor(daily, day) : levels
+  const open = curLevels ? dayInfo(cur.bars, curLevels) : null
   const wd = new Date((now + IST_OFFSET) * 1000).getUTCDay()
   const m = istMinute(now)
   const weekday = wd >= 1 && wd <= 5
@@ -149,7 +168,7 @@ export async function liveScan(opts: RuleOpts) {
     levels,
     // each zone with how often zones of its strength held when touched (support below the price, resistance above)
     // plus 5m swings (display only: strength-1 zones and a '5m' tag; the rule's zones are unchanged). `tfs` = timeframes it comes from
-    zones: with5mSwings(zones, chartBars, price).map((z) => {
+    zones: withDailySwings(with5mSwings(zones, chartBars, price), dailyNext, done ? nextWeekday(day) : day, price).map((z) => {
       const side = z.mid <= price ? 'LONG' as const : 'SHORT' as const
       return { ...z, tfs: zoneTfs(z.kinds), odds: z.strength >= 2 ? oddsFor(hist.odds, side, z.strength) : null, recent: zoneReactions(recentSessions, z, side, opts) }
     }),
@@ -166,6 +185,8 @@ export async function liveScan(opts: RuleOpts) {
     bars15: withEma(aggregate(chartBars, 15), days, 20 * 25),
     bars1: withEma(bars1, days, lastSessions(bars1, 2)),
     bars3: withEma(aggregate(bars1, 3), days, Math.ceil(lastSessions(bars1, 2) / 3)),
+    /** daily candles (last ~1 year) on the same x axis as the daily trendlines; today's built from its 5m candles until the close */
+    barsD: dailyBars(daily, cur, price, days, sessionDone(day, now)),
     ema200: { m5: ema200Now(chartBars), m15: ema200Now(aggregate(chartBars, 15)) },
     formingT: forming?.t ?? null,
   }
@@ -270,4 +291,20 @@ export async function marketDays(opts: RuleOpts, from: string, to: string) {
     }
   }
   return { entry: opts.entry, days: out }
+}
+
+/**
+ * The level map of `day` (default: today while it trades, else the next session, already built before it opens),
+ * from the same candles as the live scan. Also lists the recent sessions that can be opened.
+ */
+export async function levelMapFor(dayParam?: string) {
+  const now = nowSec()
+  const { daily, bars5, price } = await niftyBars(now)
+  const ss = sessions(bars5)
+  const lastDay = ss.at(-1)!.day
+  const live = sessionDone(lastDay, now) ? nextWeekday(lastDay) : lastDay
+  const day = dayParam && /^\d{4}-\d{2}-\d{2}$/.test(dayParam) ? dayParam : live
+  const own = ss.find(s => s.day === day)
+  const map = levelMap({ daily, bars5, day, price: own && day !== lastDay ? own.bars.at(-1)!.c : price, done: day !== live || sessionDone(day, now) })
+  return { ...map, live, liveIsNext: live !== lastDay, sessions: [live, ...ss.slice(-10).map(s => s.day).reverse()].filter((d, i, a) => a.indexOf(d) === i), nextUpdate: map.phase === 'LIVE' ? next15(now) : null }
 }
